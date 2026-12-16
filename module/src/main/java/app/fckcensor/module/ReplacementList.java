@@ -35,7 +35,7 @@ final class ReplacementList {
 
     /** Адрес замены для трека или null. */
     static String urlFor(String trackId) {
-        return trackId == null ? null : urls.get(trackId);
+        return trackId == null || Hook.originalOnly() ? null : urls.get(trackId);
     }
 
     static int size() {
