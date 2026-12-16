@@ -46,3 +46,31 @@ jobs:
           name: F_ckCensorAndroid-debug
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      - name: Build release on manual main runs with configured signing
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        env:
+          STORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -eu
+          umask 077
+          : "${STORE:?Missing Android signing keystore}" "${STORE_PASSWORD:?}" "${KEY_ALIAS:?}" "${KEY_PASSWORD:?}"
+          trap 'rm -f keystore.properties "$RUNNER_TEMP/release.jks"' EXIT
+          printf '%s' "$STORE" | base64 --decode > "$RUNNER_TEMP/release.jks"
+          python3 - <<'PY'
+          import os
+          with open('keystore.properties','w') as f:
+              for key, value in [('storeFile',os.environ['RUNNER_TEMP']+'/release.jks'),('storePassword',os.environ['STORE_PASSWORD']),('keyAlias',os.environ['KEY_ALIAS']),('keyPassword',os.environ['KEY_PASSWORD'])]:
+                  f.write(key+'='+''.join('\\u%04x'%ord(c) for c in value)+'\n')
+          PY
+          unset STORE STORE_PASSWORD KEY_ALIAS KEY_PASSWORD
+          bash gradlew --no-daemon :app:assembleRelease
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        with:
+          name: F_ckCensorAndroid-release
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
