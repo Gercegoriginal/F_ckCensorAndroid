@@ -98,10 +98,21 @@ final class JsonPatcher {
 
     // ---- трек ----
 
+    private static boolean mark(JSONObject o, String field, String label) throws Exception {
+        String value = o.optString(field, "");
+        if (value.isEmpty() || value.endsWith(" · удалён") || value.endsWith(" · замена")
+                || value.endsWith(" · без цензуры") || value.endsWith(" · восстановлен")) return false;
+        o.put(field, value + " · " + label);
+        return true;
+    }
+
     private static boolean applyTrack(JSONObject t, Meta m) throws Exception {
         String id = idOf(t);
         JSONObject s = withoutMeta(m.tracks.get(id));
         boolean unblock = ReplacementList.urlFor(id) != null;
+        boolean gone = "not-found".equals(t.optString("error")) || t.optBoolean("deleted");
+        boolean unavailable = !t.optBoolean("available", true) || t.has("error");
+        if (s.optLong("durationMs") <= 0) s.remove("durationMs");
         boolean changed = false;
         if (s.length() > 0 || unblock) {
             if (s.has("coverUri") && !s.has("ogImage")) s.put("ogImage", s.get("coverUri"));
@@ -184,6 +195,11 @@ final class JsonPatcher {
                     changed = true;
                 }
             }
+        }
+        if (unblock || gone) {
+            String label = gone ? "удалён" : unavailable ? "восстановлен" :
+                    fcOf(m.tracks.get(id)).optBoolean("uncensored") ? "без цензуры" : "замена";
+            changed |= mark(t, "title", label);
         }
         return changed;
     }
@@ -272,6 +288,9 @@ final class JsonPatcher {
         for (int i = 0; artists != null && i < artists.length(); i++) {
             JSONObject x = artists.optJSONObject(i);
             if (x != null) changed |= applyArtist(x, m);
+        }
+        if (revived || s != null && s.has("title")) {
+            changed |= mark(a, "title", revived ? "восстановлен" : "замена");
         }
         return changed;
     }
@@ -422,7 +441,10 @@ final class JsonPatcher {
 
     private static boolean applyArtist(JSONObject a, Meta m) throws Exception {
         JSONObject s = withoutMeta(m.artists.get(idOf(a)));
-        return s.length() > 0 && assign(a, s);
+        boolean gone = a.optBoolean("deleted") || "not-found".equals(a.optString("error"));
+        boolean changed = s.length() > 0 && assign(a, s);
+        if (gone || s.has("name")) changed |= mark(a, "name", gone ? "удалён" : "замена");
+        return changed;
     }
 
     // ---- JSON ----
