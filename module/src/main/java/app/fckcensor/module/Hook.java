@@ -52,9 +52,31 @@ public final class Hook implements IXposedHookLoadPackage {
         return prefs != null && prefs.getBoolean("original", false);
     }
 
+    private static final java.util.LinkedHashMap<String,Integer> trackNumbers = new java.util.LinkedHashMap<>();
+    private static int nextNumber;
+    private static synchronized int numberFor(String id) {
+        Integer n = trackNumbers.get(id);
+        if (n != null) return n;
+        if (trackNumbers.size() >= 32) trackNumbers.remove(trackNumbers.keySet().iterator().next());
+        trackNumbers.put(id, ++nextNumber);
+        return nextNumber;
+    }
+    private static volatile String previous = "";
+    private static volatile android.os.Handler writer;
+    private static final java.util.concurrent.atomic.AtomicBoolean queued = new java.util.concurrent.atomic.AtomicBoolean();
+    private static void scheduleTrace() {
+        android.os.Handler h = writer;
+        if (h == null || !queued.compareAndSet(false, true)) return;
+        h.postDelayed(() -> {
+            queued.set(false);
+            prefs.edit().putString("trace", report()).apply();
+        }, 400);
+    }
+
     private static synchronized void event(String message) {
         if (events.size() == 24) events.removeFirst();
         events.addLast(android.os.SystemClock.elapsedRealtime() / 1000 + "s  " + message);
+        scheduleTrace();
     }
 
     private static synchronized String report() {
@@ -64,6 +86,21 @@ public final class Hook implements IXposedHookLoadPackage {
     private static void watchSession() {
         XposedHelpers.findAndHookMethod(android.media.session.MediaSession.class, "setMetadata",
                 android.media.MediaMetadata.class, new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam p) {
+                android.media.MediaMetadata m = (android.media.MediaMetadata) p.args[0];
+                if (m == null || originalOnly()) return;
+                String id = m.getString(android.media.MediaMetadata.METADATA_KEY_MEDIA_ID);
+                if (id == null || !id.matches("[0-9]+(:[0-9]+)?")) return;
+                int sep = id.indexOf(':');
+                if (sep > 0) id = id.substring(0, sep);
+                if (ReplacementList.urlFor(id) == null) return;
+                org.json.JSONObject data = Meta.get().tracks.get(id);
+                long duration = data == null ? 0 : data.optLong("durationMs");
+                if (duration > m.getLong(android.media.MediaMetadata.METADATA_KEY_DURATION) && duration < 86400000L) {
+                    p.args[0] = new android.media.MediaMetadata.Builder(m)
+                            .putLong(android.media.MediaMetadata.METADATA_KEY_DURATION, duration).build();
+                }
+            }
             @Override protected void afterHookedMethod(MethodHookParam p) {
                 currentSong = (android.media.MediaMetadata) p.args[0];
                 android.media.MediaMetadata m = currentSong;
@@ -105,7 +142,7 @@ public final class Hook implements IXposedHookLoadPackage {
     }
 
     private static void options(android.app.Activity a) {
-        String trace = report();
+        String trace = (previous.isEmpty() ? "" : "Предыдущий запуск\n" + previous + "\nТекущий запуск\n") + report();
         new android.app.AlertDialog.Builder(a).setTitle("Диагностика воспроизведения")
                 .setMessage(trace.isEmpty() ? "Нет событий" : trace)
                 .setPositiveButton("Копировать", (d, w) -> a.getSystemService(android.content.ClipboardManager.class)
@@ -119,6 +156,10 @@ public final class Hook implements IXposedHookLoadPackage {
 
     private static void installMenu(Application app) {
         prefs = app.getSharedPreferences("fkc_playback", Context.MODE_PRIVATE);
+        previous = prefs.getString("trace", "");
+        android.os.HandlerThread thread = new android.os.HandlerThread("fkc-trace");
+        thread.start();
+        writer = new android.os.Handler(thread.getLooper());
         app.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
             public void onActivityCreated(android.app.Activity a, android.os.Bundle state) {}
             public void onActivityStarted(android.app.Activity a) {}
@@ -237,11 +278,11 @@ public final class Hook implements IXposedHookLoadPackage {
                     try {
                         String trackId = trackIdOf(raw);
                         if (trackId == null) return;
-                        event("file-info " + trackId);
+                        event("file-info #" + numberFor(trackId));
                         String url = ReplacementList.urlFor(trackId);
                         if (url == null) return;
                         int n = FileInfoPatcher.patch(body, url);
-                        event("patched=" + n);
+                        event("patched #" + numberFor(trackId) + " count=" + n);
                         if (n > 0) {
                             Log.i("заменяю трек " + trackId);
                         }
