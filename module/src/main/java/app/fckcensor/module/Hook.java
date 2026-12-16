@@ -187,7 +187,6 @@ public final class Hook implements IXposedHookLoadPackage {
                 catch (Throwable t) { Log.e("диагностика недоступна", t); }
                 ReplacementList.start(ctx.getCacheDir(), () -> CacheCleaner.clean(ctx));
                 new Thread(() -> CacheCleaner.clean(ctx), "fkc-clean").start();
-                Metrics.start(ctx);
                 Likes.start(ctx);
             }
         });
@@ -245,7 +244,6 @@ public final class Hook implements IXposedHookLoadPackage {
                         event("patched=" + n);
                         if (n > 0) {
                             Log.i("заменяю трек " + trackId);
-                            Metrics.countPlay(trackId);
                         }
                         else if (DEBUG) Log.i("трек " + trackId + " в списке, но в ответе не нашлась информация о файле: " + body.getClass().getName());
                     } catch (Throwable t) {
