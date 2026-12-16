@@ -45,6 +45,112 @@ public final class Hook implements IXposedHookLoadPackage {
     /** Шифры с ключом подмены. Слабые ссылки: ЯМ создаёт шифр на каждый поток звука */
     private static final Map<Cipher, Boolean> passthrough = Collections.synchronizedMap(new WeakHashMap<>());
 
+    private static volatile android.media.MediaMetadata currentSong;
+    private static final java.util.ArrayDeque<String> events = new java.util.ArrayDeque<>();
+    private static volatile android.content.SharedPreferences prefs;
+    static boolean originalOnly() {
+        return prefs != null && prefs.getBoolean("original", false);
+    }
+
+    private static synchronized void event(String message) {
+        if (events.size() == 24) events.removeFirst();
+        events.addLast(android.os.SystemClock.elapsedRealtime() / 1000 + "s  " + message);
+    }
+
+    private static synchronized String report() {
+        return android.text.TextUtils.join("\n", events);
+    }
+
+    private static void watchSession() {
+        XposedHelpers.findAndHookMethod(android.media.session.MediaSession.class, "setMetadata",
+                android.media.MediaMetadata.class, new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam p) {
+                currentSong = (android.media.MediaMetadata) p.args[0];
+                android.media.MediaMetadata m = currentSong;
+                if (m != null) event("metadata ms=" + m.getLong(android.media.MediaMetadata.METADATA_KEY_DURATION));
+            }
+        });
+        XposedHelpers.findAndHookMethod(android.media.session.MediaSession.class, "setPlaybackState",
+                android.media.session.PlaybackState.class, new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam p) {
+                android.media.session.PlaybackState s = (android.media.session.PlaybackState) p.args[0];
+                if (s != null) event("state=" + s.getState() + " pos=" + s.getPosition() + " buffered=" + s.getBufferedPosition());
+            }
+        });
+    }
+
+    private static String cleanLabel(String s) {
+        return s == null ? "" : s.replaceFirst(" · (удалён|восстановлен|замена|без цензуры)$", "");
+    }
+
+    private static void menu(android.app.Activity a) {
+        android.media.MediaMetadata m = currentSong;
+        String title = m == null ? "" : cleanLabel(m.getString(android.media.MediaMetadata.METADATA_KEY_TITLE));
+        String artist = m == null ? "" : cleanLabel(m.getString(android.media.MediaMetadata.METADATA_KEY_ARTIST));
+        android.widget.EditText query = new android.widget.EditText(a);
+        query.setHint("Исполнитель и название");
+        query.setSingleLine(true);
+        query.setText((artist + " " + title).trim());
+        new android.app.AlertDialog.Builder(a).setTitle("F_ckCensor · текст песни").setView(query)
+                .setPositiveButton("Искать на Genius", (d, w) -> {
+                    String q = query.getText().toString().trim();
+                    if (q.isEmpty()) return;
+                    try {
+                        a.startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,
+                                android.net.Uri.parse("https://genius.com/search?q=" + android.net.Uri.encode(q))));
+                    } catch (android.content.ActivityNotFoundException e) {
+                        android.widget.Toast.makeText(a, "Нет браузера", android.widget.Toast.LENGTH_SHORT).show();
+                    }
+                }).setNeutralButton("Настройки", (d, w) -> options(a)).setNegativeButton("Закрыть", null).show();
+    }
+
+    private static void options(android.app.Activity a) {
+        String trace = report();
+        new android.app.AlertDialog.Builder(a).setTitle("Диагностика воспроизведения")
+                .setMessage(trace.isEmpty() ? "Нет событий" : trace)
+                .setPositiveButton("Копировать", (d, w) -> a.getSystemService(android.content.ClipboardManager.class)
+                        .setPrimaryClip(android.content.ClipData.newPlainText("Playback", trace)))
+                .setNeutralButton(prefs.getBoolean("original", false) ? "Включить замены" : "Оригинал для проверки", (d,w) -> {
+                    boolean original = !prefs.getBoolean("original", false);
+                    prefs.edit().putBoolean("original", original).apply();
+                    android.widget.Toast.makeText(a, original ? "Без замен для новых запросов. Кэш сохранён" : "Замены включены", android.widget.Toast.LENGTH_LONG).show();
+                }).setNegativeButton("Закрыть", null).show();
+    }
+
+    private static void installMenu(Application app) {
+        prefs = app.getSharedPreferences("fkc_playback", Context.MODE_PRIVATE);
+        app.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
+            public void onActivityCreated(android.app.Activity a, android.os.Bundle state) {}
+            public void onActivityStarted(android.app.Activity a) {}
+            public void onActivityPaused(android.app.Activity a) {}
+            public void onActivityStopped(android.app.Activity a) {}
+            public void onActivitySaveInstanceState(android.app.Activity a, android.os.Bundle state) {}
+            public void onActivityDestroyed(android.app.Activity a) {}
+            public void onActivityResumed(android.app.Activity a) {
+                if (!a.getPackageName().equals(YM) || a.isFinishing() || !a.isTaskRoot()) return;
+                android.view.View root = a.getWindow().getDecorView();
+                if (root.findViewWithTag("fkc-menu") != null) return;
+                android.widget.TextView button = new android.widget.TextView(a);
+                button.setTag("fkc-menu");
+                button.setText("♫");
+                button.setTextSize(20);
+                button.setTextColor(0xffffdc40);
+                button.setGravity(android.view.Gravity.CENTER);
+                button.setContentDescription("Genius и диагностика");
+                android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+                bg.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+                bg.setColor(0xbc151515);
+                button.setBackground(bg);
+                int size = Math.round(40 * a.getResources().getDisplayMetrics().density);
+                android.widget.FrameLayout.LayoutParams lp = new android.widget.FrameLayout.LayoutParams(size, size,
+                        android.view.Gravity.END | android.view.Gravity.CENTER_VERTICAL);
+                button.setOnClickListener(v -> menu(a));
+                button.setOnLongClickListener(v -> { v.setTranslationY(v.getTranslationY() == 0 ? -3 * size : 0); return true; });
+                a.addContentView(button, lp);
+            }
+        });
+    }
+
     private static boolean started;
 
     @Override
@@ -77,8 +183,10 @@ public final class Hook implements IXposedHookLoadPackage {
                 // до onCreate ЯМ: сохранённый список читается сразу, и кэш звука чистится раньше,
                 // чем ЯМ откроет свои базы. Свежий список из сети — потом, и после него ещё раз
                 Context ctx = (Context) p.thisObject;
+                try { installMenu((Application) ctx); watchSession(); }
+                catch (Throwable t) { Log.e("диагностика недоступна", t); }
                 ReplacementList.start(ctx.getCacheDir(), () -> CacheCleaner.clean(ctx));
-                CacheCleaner.clean(ctx);
+                new Thread(() -> CacheCleaner.clean(ctx), "fkc-clean").start();
                 Metrics.start(ctx);
                 Likes.start(ctx);
             }
@@ -130,11 +238,13 @@ public final class Hook implements IXposedHookLoadPackage {
                     try {
                         String trackId = trackIdOf(raw);
                         if (trackId == null) return;
+                        event("file-info " + trackId);
                         String url = ReplacementList.urlFor(trackId);
                         if (url == null) return;
                         int n = FileInfoPatcher.patch(body, url);
+                        event("patched=" + n);
                         if (n > 0) {
-                            Log.i("заменяю трек " + trackId + " -> " + url);
+                            Log.i("заменяю трек " + trackId);
                             Metrics.countPlay(trackId);
                         }
                         else if (DEBUG) Log.i("трек " + trackId + " в списке, но в ответе не нашлась информация о файле: " + body.getClass().getName());
