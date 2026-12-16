@@ -129,6 +129,7 @@ public final class Hook implements IXposedHookLoadPackage {
                     if (DEBUG) Log.i("[debug] ответ " + raw + " → " + body.getClass().getName());
                     try {
                         String trackId = trackIdOf(raw);
+                        if (trackId == null) return;
                         String url = ReplacementList.urlFor(trackId);
                         if (url == null) return;
                         int n = FileInfoPatcher.patch(body, url);
@@ -151,7 +152,11 @@ public final class Hook implements IXposedHookLoadPackage {
     static String trackIdOf(String rawResponse) {
         if (rawResponse == null) return null;
         Matcher m = TRACK_ID.matcher(rawResponse);
-        return m.find() ? m.group(1) : null;
+        if (!m.find()) return null;
+        String id = m.group(1);
+        // Не присваиваем один источник нескольким трекам пакетного запроса.
+        while (m.find()) if (!id.equals(m.group(1))) return null;
+        return id;
     }
 
     // ---- прозрачная «расшифровка» для ключа подмены ----
@@ -162,13 +167,12 @@ public final class Hook implements IXposedHookLoadPackage {
             @Override
             protected void afterHookedMethod(MethodHookParam p) {
                 Object key = p.args.length > 1 ? p.args[1] : null;
-                if (!(key instanceof java.security.Key)) return;
-                byte[] enc = ((java.security.Key) key).getEncoded();
                 Cipher c = (Cipher) p.thisObject;
+                passthrough.remove(c);
+                if (p.hasThrowable() || !(key instanceof java.security.Key)) return;
+                byte[] enc = ((java.security.Key) key).getEncoded();
                 if (enc != null && (Arrays.equals(enc, MAGIC_HEX) || Arrays.equals(enc, MAGIC_RAW))) {
                     passthrough.put(c, Boolean.TRUE);
-                } else if (!passthrough.isEmpty()) {
-                    passthrough.remove(c);
                 }
             }
         };
@@ -185,7 +189,7 @@ public final class Hook implements IXposedHookLoadPackage {
         };
         for (java.lang.reflect.Method m : Cipher.class.getDeclaredMethods()) {
             String n = m.getName();
-            if ((n.equals("update") || n.equals("doFinal")) && m.getParameterTypes().length > 0) {
+            if (n.equals("update") || n.equals("doFinal")) {
                 XposedBridge.hookMethod(m, onUpdate);
             }
         }
@@ -198,6 +202,10 @@ public final class Hook implements IXposedHookLoadPackage {
      * (byte[], off, len, out, outOff) → int; (ByteBuffer in, ByteBuffer out) → int.
      */
     static Object copy(Object[] a) {
+        // doFinal() и doFinal(out, offset) завершают поток без входных данных.
+        // В режиме подмены нет отложенных байтов.
+        if (a.length == 0) return new byte[0];
+        if (a.length == 2 && a[0] instanceof byte[]) return 0;
         if (a[0] instanceof java.nio.ByteBuffer) {
             java.nio.ByteBuffer in = (java.nio.ByteBuffer) a[0], out = (java.nio.ByteBuffer) a[1];
             int n = in.remaining();
