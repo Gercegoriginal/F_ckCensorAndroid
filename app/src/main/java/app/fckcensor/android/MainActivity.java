@@ -194,12 +194,60 @@ public final class MainActivity extends Activity {
         TextView hint = text("подмена работает внутри яндекс музыки — это приложение можно закрыть", 11, regular, faintC);
         hint.setGravity(Gravity.CENTER);
         root.addView(hint, margins(match(), 20, 0));
+        android.content.SharedPreferences settings = getSharedPreferences("fork", MODE_PRIVATE);
+        android.widget.Switch auto = new android.widget.Switch(this);
+        auto.setText("Проверять обновления при запуске");
+        auto.setTextColor(textC);
+        auto.setChecked(settings.getBoolean("updates", false));
+        root.addView(auto, margins(match(), 20, 0));
+        TextView updates = button("Проверить обновления", false);
+        root.addView(updates, margins(match(), 8, 0));
+        updates.setOnClickListener(v -> checkVersion(updates));
+        auto.setOnCheckedChangeListener((v, value) -> {
+            settings.edit().putBoolean("updates", value).apply();
+            if (value) checkVersion(updates);
+        });
+        if (auto.isChecked()) checkVersion(updates);
 
         ScrollView page = new ScrollView(this);
         page.setFillViewport(true);
         page.setBackgroundColor(bgC);
         page.addView(root);
         setContentView(page);
+    }
+
+    private void checkVersion(TextView view) {
+        if (!view.isEnabled()) return;
+        view.setEnabled(false);
+        view.setText("Проверяю GitHub…");
+        new Thread(() -> {
+            java.net.HttpURLConnection c = null;
+            String result;
+            String release = null;
+            try {
+                String repo = "Gercegoriginal/F_ckCensorAndroid";
+                c = (java.net.HttpURLConnection) new java.net.URL("https://api.github.com/repos/" + repo + "/releases/latest").openConnection();
+                c.setConnectTimeout(5000);
+                c.setReadTimeout(6000);
+                if (c.getResponseCode() == 404) result = "Опубликованных релизов пока нет";
+                else try (java.io.InputStream in = c.getInputStream(); java.util.Scanner sc = new java.util.Scanner(in, "UTF-8")) {
+                    String tag = new org.json.JSONObject(sc.useDelimiter("\\A").next()).getString("tag_name");
+                    result = "Релиз " + tag + " · установлено " + BuildConfig.VERSION_NAME;
+                    release = "https://github.com/" + repo + "/releases/latest";
+                }
+            } catch (Exception e) { result = "Нет ответа · повторить"; }
+            finally { if (c != null) c.disconnect(); }
+            String label = result, link = release;
+            runOnUiThread(() -> {
+                if (isDestroyed() || isFinishing()) return;
+                view.setEnabled(true);
+                view.setText(label);
+                if (link != null) view.setOnClickListener(v -> {
+                    try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(link))); }
+                    catch (android.content.ActivityNotFoundException e) { view.setText("Нет браузера"); }
+                });
+            });
+        }, "fork-update").start();
     }
 
     @Override
@@ -270,11 +318,15 @@ public final class MainActivity extends Activity {
         // файлы уже пропатчены — осталось поставить
         if (ready != null) {
             if (ym.kind == YandexMusic.Kind.ORIGINAL || ym.kind == YandexMusic.Kind.PATCHED_OTHER) {
-                setStatus(warnC, "осталось удалить установленную", "у пропатченной другая подпись — поверх android её не поставит. потом войдите в аккаунт заново");
-                setAction("удалить", true, v -> {
-                    awaitingUninstall = true;
-                    Installer.uninstallOriginal(this);
-                });
+                setStatus(warnC, "осталось удалить установленную", "Подписи отличаются. Удаление сотрёт скачанные треки. Чтобы сохранить их, отмените установку.");
+                setAction("варианты установки", false, v -> new android.app.AlertDialog.Builder(this)
+                        .setTitle("Сохранить загрузки?")
+                        .setMessage("Для обновления без потери данных нужен патчер с прежним ключом. Удаление Музыки сотрёт её данные и офлайн-треки.")
+                        .setNegativeButton("Оставить как есть", null)
+                        .setPositiveButton("Перейти к удалению", (dialog, which) -> {
+                            awaitingUninstall = true;
+                            Installer.uninstallOriginal(this);
+                        }).show());
             } else if (awaitingUninstall && ym.kind == YandexMusic.Kind.NONE) {
                 awaitingUninstall = false;
                 install();
