@@ -1,0 +1,48 @@
+name: Playback checks and debug APK
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  playback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Test production helpers without the Android runtime
+        run: |
+          {
+          echo 'import java.util.*; import java.util.regex.*; import java.nio.*; class PlaybackTest {'
+          sed -n '/private static final Pattern TRACK_ID/p; /static String trackIdOf(/,/^    }/p; /static Object copy(/,/^    }/p' module/src/main/java/app/fckcensor/module/Hook.java
+          cat <<'JAVA'
+              public static void main(String[] args) {
+                  for (int id = 1; id <= 2; id++) {
+                      assert String.valueOf(id).equals(trackIdOf("?trackId=" + id));
+                      byte[] data = {0, (byte) id, 42};
+                      byte[] dest = new byte[5];
+                      assert copy(new Object[]{data, 1, 2, dest, 1}).equals(2);
+                      assert Arrays.equals(dest, new byte[]{0, (byte) id, 42, 0, 0});
+                      assert copy(new Object[]{dest, 3}).equals(0);
+                      assert dest[3] == 0 && dest[4] == 0;
+                      assert ((byte[]) copy(new Object[]{})).length == 0;
+                      ByteBuffer in = ByteBuffer.wrap(data), out = ByteBuffer.allocate(3);
+                      assert copy(new Object[]{in, out}).equals(3);
+                      assert !in.hasRemaining() && Arrays.equals(out.array(), data);
+                  }
+                  assert trackIdOf("?trackId=1&trackId=2") == null;
+                  assert "1".equals(trackIdOf("?trackId=1&trackId=1"));
+              }
+          }
+          JAVA
+          } > "$RUNNER_TEMP/PlaybackTest.java"
+          java -ea "$RUNNER_TEMP/PlaybackTest.java"
+      - run: bash scripts/fetch-lspatch.sh
+      - run: bash gradlew :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: F_ckCensorAndroid-debug
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
