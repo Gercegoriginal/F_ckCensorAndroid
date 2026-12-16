@@ -12,6 +12,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+          cache: gradle
       - name: Test production helpers without the Android runtime
         run: |
           {
@@ -40,7 +41,15 @@ jobs:
           } > "$RUNNER_TEMP/PlaybackTest.java"
           java -ea "$RUNNER_TEMP/PlaybackTest.java"
       - run: bash scripts/fetch-lspatch.sh
-      - run: bash gradlew :app:assembleDebug
+      - name: Assemble debug APK
+        run: |
+          for attempt in 1 2 3; do
+            if bash gradlew :app:assembleDebug 2>&1 | tee "$RUNNER_TEMP/gradle.log"; then exit 0; fi
+            grep -Eq 'Could not GET|Could not HEAD|timed out|Connection reset' "$RUNNER_TEMP/gradle.log" || exit 1
+            sleep $((attempt * 10))
+          done
+          exit 1
+        shell: bash
       - uses: actions/upload-artifact@v4
         with:
           name: F_ckCensorAndroid-debug
