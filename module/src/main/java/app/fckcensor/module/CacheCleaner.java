@@ -15,9 +15,7 @@ import java.util.List;
  * ЯМ спросит заново, и ответ подменим. Список-зеркало tracks_cache_mirror (ymusic.sqlite_<uid>)
  * чистим по тем же трекам.
  *
- * Скачанные треки (cache_type Strong) — так же: скачивание идёт тем же запросом get-file-info,
- * так что с модулем трек из списка сразу скачивается в нашей версии. А версию Яндекса, скачанную
- * раньше, убираем — трек играет замену по сети.
+ * Не трогаем офлайн-записи и неизвестные типы кэша.
  */
 final class CacheCleaner {
     private CacheCleaner() {}
@@ -43,6 +41,7 @@ final class CacheCleaner {
             db = SQLiteDatabase.openDatabase(file.getPath(), null, SQLiteDatabase.OPEN_READWRITE);
             if (!hasTable(db, "tracks_cache")) return stale;
             boolean hasType = hasColumn(db, "tracks_cache", "cache_type");
+            if (!hasType) return stale;
             try (Cursor c = db.rawQuery("SELECT track_id, uri" + (hasType ? ", cache_type" : "") + " FROM tracks_cache", null)) {
                 while (c.moveToNext()) {
                     String id = c.getString(0);
@@ -52,13 +51,14 @@ final class CacheCleaner {
                     String type = hasType ? c.getString(2) : null;
                     // запись наша и адрес актуальный — оставляем
                     if (uri != null && uri.contains(Hook.MAGIC_KEY) && uri.contains("\"" + want + "\"")) continue;
-                    stale.add(id);
-                    if (type != null && !type.equals("Temp") && !type.equals("Auto")) {
-                        Log.i("кэш: трек " + id + " был скачан с цензурой (" + type + ") — убираю, играет замена");
-                    }
+                    if ("Temp".equals(type) || "Auto".equals(type)) stale.add(id);
                 }
             }
-            for (String id : stale) db.delete("tracks_cache", "track_id = ?", new String[]{id});
+            final SQLiteDatabase cache = db;
+            stale.removeIf(id -> cache.delete("tracks_cache",
+                    "track_id = ? AND cache_type IN ('Temp','Auto') AND NOT EXISTS "
+                    + "(SELECT 1 FROM tracks_cache WHERE track_id = ? AND (cache_type IS NULL OR cache_type NOT IN ('Temp','Auto')))",
+                    new String[]{id, id}) == 0);
         } catch (Throwable t) {
             Log.e("кэш: не получилось почистить " + file.getName(), t);
         } finally {
