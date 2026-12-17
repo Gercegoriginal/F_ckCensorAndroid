@@ -44,7 +44,7 @@ jobs:
       - name: Assemble debug APK
         run: |
           for attempt in 1 2 3; do
-            if bash gradlew :app:assembleDebug 2>&1 | tee "$RUNNER_TEMP/gradle.log"; then exit 0; fi
+            if bash gradlew :module:testDebugUnitTest :app:assembleDebug 2>&1 | tee "$RUNNER_TEMP/gradle.log"; then exit 0; fi
             grep -Eq 'Could not GET|Could not HEAD|timed out|Connection reset' "$RUNNER_TEMP/gradle.log" || exit 1
             sleep $((attempt * 10))
           done
