@@ -86,23 +86,9 @@ public final class Hook implements IXposedHookLoadPackage {
     private static void watchSession() {
         XposedHelpers.findAndHookMethod(android.media.session.MediaSession.class, "setMetadata",
                 android.media.MediaMetadata.class, new XC_MethodHook() {
-            @Override protected void beforeHookedMethod(MethodHookParam p) {
-                android.media.MediaMetadata m = (android.media.MediaMetadata) p.args[0];
-                if (m == null || originalOnly()) return;
-                String id = m.getString(android.media.MediaMetadata.METADATA_KEY_MEDIA_ID);
-                if (id == null || !id.matches("[0-9]+(:[0-9]+)?")) return;
-                int sep = id.indexOf(':');
-                if (sep > 0) id = id.substring(0, sep);
-                if (ReplacementList.urlFor(id) == null) return;
-                org.json.JSONObject data = Meta.get().tracks.get(id);
-                long duration = data == null ? 0 : data.optLong("durationMs");
-                if (duration > m.getLong(android.media.MediaMetadata.METADATA_KEY_DURATION) && duration < 86400000L) {
-                    p.args[0] = new android.media.MediaMetadata.Builder(m)
-                            .putLong(android.media.MediaMetadata.METADATA_KEY_DURATION, duration).build();
-                }
-            }
             @Override protected void afterHookedMethod(MethodHookParam p) {
                 currentSong = (android.media.MediaMetadata) p.args[0];
+                PlayerUi.onTrack(currentSong);
                 android.media.MediaMetadata m = currentSong;
                 if (m != null) event("metadata ms=" + m.getLong(android.media.MediaMetadata.METADATA_KEY_DURATION));
             }
@@ -111,34 +97,10 @@ public final class Hook implements IXposedHookLoadPackage {
                 android.media.session.PlaybackState.class, new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam p) {
                 android.media.session.PlaybackState s = (android.media.session.PlaybackState) p.args[0];
-                if (s != null) event("state=" + s.getState() + " pos=" + s.getPosition() + " buffered=" + s.getBufferedPosition());
+                if (s != null) event("state=" + s.getState() + " pos=" + s.getPosition() + " buffered=" + s.getBufferedPosition()
+                        + " seek=" + ((s.getActions() & android.media.session.PlaybackState.ACTION_SEEK_TO) != 0));
             }
         });
-    }
-
-    private static String cleanLabel(String s) {
-        return s == null ? "" : s.replaceFirst(" · (удалён|восстановлен|замена|без цензуры)$", "");
-    }
-
-    private static void menu(android.app.Activity a) {
-        android.media.MediaMetadata m = currentSong;
-        String title = m == null ? "" : cleanLabel(m.getString(android.media.MediaMetadata.METADATA_KEY_TITLE));
-        String artist = m == null ? "" : cleanLabel(m.getString(android.media.MediaMetadata.METADATA_KEY_ARTIST));
-        android.widget.EditText query = new android.widget.EditText(a);
-        query.setHint("Исполнитель и название");
-        query.setSingleLine(true);
-        query.setText((artist + " " + title).trim());
-        new android.app.AlertDialog.Builder(a).setTitle("F_ckCensor · текст песни").setView(query)
-                .setPositiveButton("Искать на Genius", (d, w) -> {
-                    String q = query.getText().toString().trim();
-                    if (q.isEmpty()) return;
-                    try {
-                        a.startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,
-                                android.net.Uri.parse("https://genius.com/search?q=" + android.net.Uri.encode(q))));
-                    } catch (android.content.ActivityNotFoundException e) {
-                        android.widget.Toast.makeText(a, "Нет браузера", android.widget.Toast.LENGTH_SHORT).show();
-                    }
-                }).setNeutralButton("Настройки", (d, w) -> options(a)).setNegativeButton("Закрыть", null).show();
     }
 
     private static void options(android.app.Activity a) {
@@ -173,11 +135,11 @@ public final class Hook implements IXposedHookLoadPackage {
                 if (root.findViewWithTag("fkc-menu") != null) return;
                 android.widget.TextView button = new android.widget.TextView(a);
                 button.setTag("fkc-menu");
-                button.setText("♫");
+                button.setText("⋯");
                 button.setTextSize(20);
                 button.setTextColor(0xffffdc40);
                 button.setGravity(android.view.Gravity.CENTER);
-                button.setContentDescription("Genius и диагностика");
+                button.setContentDescription("Диагностика воспроизведения");
                 android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
                 bg.setShape(android.graphics.drawable.GradientDrawable.OVAL);
                 bg.setColor(0xbc151515);
@@ -185,7 +147,7 @@ public final class Hook implements IXposedHookLoadPackage {
                 int size = Math.round(40 * a.getResources().getDisplayMetrics().density);
                 android.widget.FrameLayout.LayoutParams lp = new android.widget.FrameLayout.LayoutParams(size, size,
                         android.view.Gravity.END | android.view.Gravity.CENTER_VERTICAL);
-                button.setOnClickListener(v -> menu(a));
+                button.setOnClickListener(v -> options(a));
                 button.setOnLongClickListener(v -> { v.setTranslationY(v.getTranslationY() == 0 ? -3 * size : 0); return true; });
                 a.addContentView(button, lp);
             }
@@ -221,17 +183,20 @@ public final class Hook implements IXposedHookLoadPackage {
                     if (started) return;
                     started = true;
                 }
-                // до onCreate ЯМ: сохранённый список читается сразу, и кэш звука чистится раньше,
-                // чем ЯМ откроет свои базы. Свежий список из сети — потом, и после него ещё раз
                 Context ctx = (Context) p.thisObject;
                 try { installMenu((Application) ctx); watchSession(); }
                 catch (Throwable t) { Log.e("диагностика недоступна", t); }
-                ReplacementList.start(ctx.getCacheDir(), () -> CacheCleaner.clean(ctx));
-                new Thread(() -> CacheCleaner.clean(ctx), "fkc-clean").start();
+                // Do not race playback or downloads by pruning the host database on startup.
+                ReplacementList.start(ctx.getCacheDir(), null);
                 Likes.start(ctx);
             }
         });
 
+        try {
+            PlayerUi.install();
+        } catch (Throwable t) {
+            Log.e("интерфейс плеера недоступен", t);
+        }
         try {
             hookFileInfo(cl);
         } catch (Throwable t) {
