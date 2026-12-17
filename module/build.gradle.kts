@@ -32,5 +32,8 @@ android {
 }
 
 dependencies {
+    implementation("org.jsoup:jsoup:1.21.2")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20250517")
     compileOnly("de.robv.android.xposed:api:82")
 }
