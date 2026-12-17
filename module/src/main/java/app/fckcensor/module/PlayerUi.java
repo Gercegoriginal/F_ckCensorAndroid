@@ -79,10 +79,13 @@ final class PlayerUi {
         main.post(() -> {
             for (TextView view : new ArrayList<>(slots.keySet())) {
                 if (view == null) continue;
-                Slot slot = slots.remove(view);
-                if (slot != null && view != null && slot.rendered != null && slot.rendered.equals(view.getText().toString())) {
+                Slot slot = slots.get(view);
+                if (slot == null) continue;
+                if (slot.rendered != null && slot.rendered.contentEquals(view.getText())) {
+                    slot.restore(view);
                     render(view, slot.original);
                 }
+                if (slot.original.contentEquals(view.getText())) bind(view);
             }
         });
     }
@@ -111,6 +114,8 @@ final class PlayerUi {
 
     static boolean emptyText(String s) {
         switch (s.trim().toLowerCase(java.util.Locale.ROOT)) {
+            case "текст песни пока недоступен": case "текст трека пока недоступен":
+            case "у этой песни пока нет текста": case "текст песни отсутствует":
             case "текст песни недоступен": case "текст трека недоступен": case "текста пока нет":
             case "у этого трека нет текста": case "текст песни не найден": case "нет текста песни":
             case "текст пока недоступен": case "текст недоступен": case "lyrics unavailable":
@@ -123,6 +128,47 @@ final class PlayerUi {
         final String original;
         String rendered;
         Slot(String s) { original = s; }
+        private int lines, height, gravity;
+        private boolean vertical, clickable, longClickable, focusable, touchFocus;
+        private android.text.TextUtils.TruncateAt ellipsis;
+        private android.text.method.MovementMethod movement;
+
+        void show(TextView view, String lyrics) {
+            lines = view.getMaxLines();
+            height = view.getMaxHeight();
+            gravity = view.getGravity();
+            vertical = view.isVerticalScrollBarEnabled();
+            ellipsis = view.getEllipsize();
+            movement = view.getMovementMethod();
+            clickable = view.isClickable();
+            longClickable = view.isLongClickable();
+            focusable = view.isFocusable();
+            touchFocus = view.isFocusableInTouchMode();
+            rendered = lyrics + "\n\nGenius";
+            view.setEllipsize(null);
+            view.setMaxLines(16);
+            view.setGravity(android.view.Gravity.TOP | android.view.Gravity.START);
+            view.setMovementMethod(android.text.method.ScrollingMovementMethod.getInstance());
+            view.setVerticalScrollBarEnabled(true);
+            render(view, rendered);
+            view.scrollTo(0, 0);
+        }
+
+        void restore(TextView view) {
+            if (rendered == null) return;
+            rendered = null;
+            view.setMovementMethod(movement);
+            view.setClickable(clickable);
+            view.setLongClickable(longClickable);
+            view.setFocusableInTouchMode(touchFocus);
+            view.setFocusable(focusable);
+            view.setEllipsize(ellipsis);
+            if (lines >= 0) view.setMaxLines(lines);
+            else if (height >= 0) view.setMaxHeight(height);
+            view.setGravity(gravity);
+            view.setVerticalScrollBarEnabled(vertical);
+            view.scrollTo(0, 0);
+        }
     }
 
     private static void render(TextView v, String value) {
@@ -138,7 +184,8 @@ final class PlayerUi {
     private static void bind(TextView v) {
         CharSequence raw = v.getText();
         String text = raw == null || raw.length() > 200 ? "" : raw.toString();
-        slots.remove(v);
+        Slot old = slots.remove(v);
+        if (old != null) old.restore(v);
         decorate(v, text);
         if (text.length() > 100 || !emptyText(text)) return;
         Slot slot = new Slot(text);
@@ -154,8 +201,11 @@ final class PlayerUi {
                 TextView view = ref.get();
                 if (lyrics == null || !visible(view) || slots.get(view) != slot || !song.same(current)
                         || Boolean.TRUE.equals(nativeText.get(song.id)) || !slot.original.contentEquals(view.getText())) return;
-                slot.rendered = lyrics + "\n\nGenius";
-                render(view, slot.rendered);
+                try { slot.show(view, lyrics); }
+                catch (RuntimeException e) {
+                    slot.restore(view);
+                    render(view, slot.original);
+                }
             }));
         }, 500);
     }
