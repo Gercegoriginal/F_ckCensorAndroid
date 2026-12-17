@@ -157,7 +157,9 @@ final class PlayerUi {
         void restore(TextView view) {
             if (rendered == null) return;
             rendered = null;
-            view.setMovementMethod(movement);
+            boolean wasRendering = rendering;
+            rendering = true;
+            try { view.setMovementMethod(movement); } finally { rendering = wasRendering; }
             view.setClickable(clickable);
             view.setLongClickable(longClickable);
             view.setFocusableInTouchMode(touchFocus);
@@ -172,8 +174,9 @@ final class PlayerUi {
     }
 
     private static void render(TextView v, String value) {
+        boolean wasRendering = rendering;
         rendering = true;
-        try { v.setText(value); } finally { rendering = false; }
+        try { v.setText(value); } finally { rendering = wasRendering; }
     }
 
     private static boolean visible(TextView v) {
@@ -201,11 +204,13 @@ final class PlayerUi {
                 TextView view = ref.get();
                 if (lyrics == null || !visible(view) || slots.get(view) != slot || !song.same(current)
                         || Boolean.TRUE.equals(nativeText.get(song.id)) || !slot.original.contentEquals(view.getText())) return;
+                // Changing TextView movement methods may itself call setText.
+                rendering = true;
                 try { slot.show(view, lyrics); }
                 catch (RuntimeException e) {
                     slot.restore(view);
                     render(view, slot.original);
-                }
+                } finally { rendering = false; }
             }));
         }, 500);
     }
