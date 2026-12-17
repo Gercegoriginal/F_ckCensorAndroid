@@ -98,14 +98,6 @@ final class JsonPatcher {
 
     // ---- трек ----
 
-    private static boolean mark(JSONObject o, String field, String label) throws Exception {
-        String value = o.optString(field, "");
-        if (value.isEmpty() || value.endsWith(" · удалён") || value.endsWith(" · замена")
-                || value.endsWith(" · без цензуры") || value.endsWith(" · восстановлен")) return false;
-        o.put(field, value + " · " + label);
-        return true;
-    }
-
     private static boolean applyTrack(JSONObject t, Meta m) throws Exception {
         String id = idOf(t);
         JSONObject s = withoutMeta(m.tracks.get(id));
@@ -196,11 +188,9 @@ final class JsonPatcher {
                 }
             }
         }
-        if (unblock || gone) {
-            String label = gone ? "удалён" : unavailable ? "восстановлен" :
-                    fcOf(m.tracks.get(id)).optBoolean("uncensored") ? "без цензуры" : "замена";
-            changed |= mark(t, "title", label);
-        }
+        PlayerUi.rememberTrack(t, id, gone ? PlayerUi.DELETED : !unblock ? 0 :
+                unavailable ? PlayerUi.RESTORED : fcOf(m.tracks.get(id)).optBoolean("uncensored")
+                ? PlayerUi.UNCENSORED : PlayerUi.REPLACED);
         return changed;
     }
 
@@ -289,9 +279,8 @@ final class JsonPatcher {
             JSONObject x = artists.optJSONObject(i);
             if (x != null) changed |= applyArtist(x, m);
         }
-        if (revived || s != null && s.has("title")) {
-            changed |= mark(a, "title", revived ? "восстановлен" : "замена");
-        }
+        PlayerUi.remember(a.optString("title"), "album/" + id,
+                revived ? PlayerUi.RESTORED : s != null && s.has("title") ? PlayerUi.REPLACED : 0);
         return changed;
     }
 
@@ -443,7 +432,8 @@ final class JsonPatcher {
         JSONObject s = withoutMeta(m.artists.get(idOf(a)));
         boolean gone = a.optBoolean("deleted") || "not-found".equals(a.optString("error"));
         boolean changed = s.length() > 0 && assign(a, s);
-        if (gone || s.has("name")) changed |= mark(a, "name", gone ? "удалён" : "замена");
+        PlayerUi.remember(a.optString("name"), "artist/" + idOf(a),
+                gone ? PlayerUi.DELETED : s.has("name") ? PlayerUi.REPLACED : 0);
         return changed;
     }
 
